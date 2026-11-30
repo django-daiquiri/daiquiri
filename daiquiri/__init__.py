@@ -1,1 +1,1 @@
-VERSION = __version__ = '1.5.4'
+VERSION = __version__ = '1.5.5'
