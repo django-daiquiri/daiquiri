@@ -1,6 +1,7 @@
 import logging
 import os
 from collections import OrderedDict
+from pathlib import Path
 
 from django.conf import settings
 from django.contrib.auth.models import Group
@@ -364,6 +365,9 @@ class QueryJob(Job):
                 rename_database_table_task.apply_async(task_args)
 
     def drop_table(self):
+        if self.job_type == self.JOB_TYPE_ASYNC:
+            self.delete_tap_votable()
+
         task_args = (self.schema_name, self.table_name)
 
         if not settings.ASYNC:
@@ -388,6 +392,18 @@ class QueryJob(Job):
             abort_database_query_task.apply(task_args, throw=True)
         else:
             abort_database_query_task.apply_async(task_args)
+
+    @property
+    def tap_votable_path(self):
+        return Path(settings.QUERY_DOWNLOAD_DIR) / f'{self.id}.xml'
+
+    def delete_tap_votable(self):
+        path = self.tap_votable_path
+        for file in (path, path.with_stem(f'{path.stem}_tmp')):
+            try:
+                file.unlink(missing_ok=True)
+            except OSError:
+                pass
 
     def stream(self, format_key, on_row_count=None, on_error=None):
         if self.phase == self.PHASE_COMPLETED:

@@ -1,6 +1,7 @@
 import logging
 import os
 import zipfile
+from contextlib import closing
 
 from django.conf import settings
 from django.db.utils import DataError, InternalError, OperationalError, ProgrammingError
@@ -65,6 +66,7 @@ def run_database_query_task(job_id):
 
     # get the job object from the database
     job = QueryJob.objects.get(pk=job_id)
+    write_votable = settings.ASYNC and job.job_type == job.JOB_TYPE_ASYNC
 
     if job.phase == job.PHASE_QUEUED:
         # get the adapter with the database specific functions
@@ -128,7 +130,6 @@ def run_database_query_task(job_id):
             deleted_rows = adapter.trim_table_rows(job.schema_name, job.table_name, job.max_records)
             job.status = 'OVERFLOW' if deleted_rows > 0 else 'OK'
             job.phase = job.PHASE_COMPLETED
-            logger.info('job %s completed', job.id)
 
         finally:
             # get timing and save the job object
@@ -144,6 +145,45 @@ def run_database_query_task(job_id):
 
                 # fetch the metadata for the columns and fetch additional metadata from the metadata store
                 job.metadata['columns'] = get_job_columns(job)
+
+                if write_votable:
+                    path = job.tap_votable_path
+                    temp_path = path.with_stem(f'{path.stem}_tmp')
+                    try:
+                        path.parent.mkdir(parents=True, exist_ok=True)
+                        stream_errors = []
+                        with temp_path.open('w') as f:
+                            stream = job.stream('votable', on_error=stream_errors.append)
+                            with closing(stream):
+                                _check_download_aborted(job)
+                                for i, line in enumerate(stream, 1):
+                                    if i % 1000 == 0:
+                                        _check_download_aborted(job)
+                                    f.write(line)
+                                _check_download_aborted(job)
+                        if stream_errors:
+                            raise ValueError(stream_errors[0])
+                        temp_path.replace(path)
+                        job.phase = job.PHASE_COMPLETED
+                    except Exception as e:
+                        job.delete_tap_votable()
+                        job.refresh_from_db(fields=('phase',))
+                        if job.phase not in (job.PHASE_ABORTED, job.PHASE_ARCHIVED):
+                            job.phase = job.PHASE_ERROR
+                            job.error_summary = str(e)
+                            job.nrows = None
+                            job.size = None
+                            logger.info('job %s failed (%s)', job.id, e)
+                            try:
+                                adapter.drop_table(job.schema_name, job.table_name)
+                            except (OperationalError, ProgrammingError):
+                                logger.exception(
+                                    'Could not drop the result table for job %s', job.id
+                                )
+                    job.end_time = now()
+
+                if job.phase == job.PHASE_COMPLETED:
+                    logger.info('job %s completed', job.id)
 
             # remove unneeded metadata
             job.metadata.pop('display_columns', None)
