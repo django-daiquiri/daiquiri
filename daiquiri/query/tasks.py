@@ -1,7 +1,7 @@
 import logging
 import os
 import zipfile
-from contextlib import closing
+from contextlib import closing, suppress
 
 from django.conf import settings
 from django.db.utils import DataError, InternalError, OperationalError, ProgrammingError
@@ -146,9 +146,8 @@ def run_database_query_task(job_id):
                 # fetch the metadata for the columns and fetch additional metadata from the metadata store
                 job.metadata['columns'] = get_job_columns(job)
 
-                if write_votable:
-                    path = job.tap_votable_path
-                    temp_path = path.with_stem(f'{path.stem}_tmp')
+                if write_votable and (path := job.tap_votable_path) is not None:
+                    temp_path = path.with_name(f'{job.id}_tmp{path.suffix}')
                     logger.debug('Writing TAP VOTable for job %s to %s', job.id, temp_path)
                     try:
                         path.parent.mkdir(parents=True, exist_ok=True)
@@ -168,7 +167,8 @@ def run_database_query_task(job_id):
                         logger.debug('Finished writing TAP VOTable for job %s to %s', job.id, path)
                         job.phase = job.PHASE_COMPLETED
                     except Exception as e:
-                        job.delete_tap_votable()
+                        with suppress(OSError):
+                            temp_path.unlink(missing_ok=True)
                         job.refresh_from_db(fields=('phase',))
                         if job.phase not in (job.PHASE_ABORTED, job.PHASE_ARCHIVED):
                             job.phase = job.PHASE_ERROR

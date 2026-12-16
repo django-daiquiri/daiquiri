@@ -395,11 +395,15 @@ class QueryJob(Job):
 
     @property
     def tap_votable_path(self):
-        return Path(settings.QUERY_DOWNLOAD_DIR) / f'{self.id}.xml'
+        path = DownloadJob(query_job=self, owner=self.owner, format_key='votable').file_path
+        if path is not None:
+            return Path(path)
 
     def delete_tap_votable(self):
         path = self.tap_votable_path
-        for file in (path, path.with_stem(f'{path.stem}_tmp')):
+        if path is None:
+            return
+        for file in (path, path.with_name(f'{self.id}_tmp{path.suffix}')):
             try:
                 file.unlink(missing_ok=True)
             except OSError:

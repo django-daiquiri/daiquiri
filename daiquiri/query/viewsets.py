@@ -689,7 +689,7 @@ class AsyncQueryJobViewSet(AsyncJobViewSet):
             and job.phase == job.PHASE_COMPLETED
         ):
             path = job.tap_votable_path
-            if path.is_file():
+            if path is not None and path.is_file():
                 try:
                     return sendfile(request, str(path), mimetype=job.formats[result])
                 except Http404:
