@@ -687,9 +687,14 @@ class AsyncQueryJobViewSet(AsyncJobViewSet):
             result == 'votable'
             and job.job_type == job.JOB_TYPE_ASYNC
             and job.phase == job.PHASE_COMPLETED
-            and job.tap_votable_path.is_file()
         ):
-            return sendfile(request, str(job.tap_votable_path), mimetype=job.formats[result])
+            path = job.tap_votable_path
+            if path.is_file():
+                try:
+                    return sendfile(request, str(path), mimetype=job.formats[result])
+                except Http404:
+                    if path.is_file():
+                        raise
 
         return FileResponse(job.stream(result), content_type=job.formats[result])
 
