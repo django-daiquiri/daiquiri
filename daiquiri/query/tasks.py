@@ -149,6 +149,7 @@ def run_database_query_task(job_id):
                 if write_votable:
                     path = job.tap_votable_path
                     temp_path = path.with_stem(f'{path.stem}_tmp')
+                    logger.debug('Writing TAP VOTable for job %s to %s', job.id, temp_path)
                     try:
                         path.parent.mkdir(parents=True, exist_ok=True)
                         stream_errors = []
@@ -164,6 +165,7 @@ def run_database_query_task(job_id):
                         if stream_errors:
                             raise ValueError(stream_errors[0])
                         temp_path.replace(path)
+                        logger.debug('Finished writing TAP VOTable for job %s to %s', job.id, path)
                         job.phase = job.PHASE_COMPLETED
                     except Exception as e:
                         job.delete_tap_votable()
