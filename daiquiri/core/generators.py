@@ -324,6 +324,8 @@ def generate_votable(generator, fields, infos=[], links=[], services=[], table=N
 def _votable_binary2_boolean(value):
     if value in (None, 'NULL'):
         return b'?'
+    if isinstance(value, bool):
+        return b'T' if value else b'F'
     return b'T' if str(value).lower() in ('true', 't', '1') else b'F'
 
 
@@ -336,6 +338,14 @@ _VOTABLE_BINARY2_TYPES = {
     'float': ('f', float),
     'double': ('d', float),
 }
+
+
+def _votable_binary2_array_items(items):
+    for item in items:
+        if isinstance(item, (list, tuple)):
+            yield from _votable_binary2_array_items(item)
+        else:
+            yield item
 
 
 def _votable_binary2_cell(value, field, row_number):
@@ -364,6 +374,8 @@ def _votable_binary2_cell(value, field, row_number):
         return bytes(int(arraysize) * struct.calcsize('>' + code))
 
     items = correct_col_for_votable(value).split() if isinstance(value, str) else value
+    if items and isinstance(items[0], (list, tuple)):
+        items = list(_votable_binary2_array_items(items))
     count = len(items)
     if arraysize != '*' and count != int(arraysize):
         raise ValueError(
@@ -394,9 +406,8 @@ def _generate_votable_binary2_data(rows, fields):
         mask_start = len(buffer)
         buffer.extend(bytes(mask_size))
         for i, (value, field) in enumerate(zip(row, fields, strict=True)):
-            if value is None or value == 'NULL':
+            if value is None:
                 buffer[mask_start + i // 8] |= 0x80 >> (i % 8)
-                value = None
             buffer.extend(_votable_binary2_cell(value, field, row_number))
 
         if len(buffer) >= 48 * 1024:
