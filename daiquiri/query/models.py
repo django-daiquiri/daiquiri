@@ -397,13 +397,14 @@ class QueryJob(Job):
     def tap_votable_path(self):
         path = DownloadJob(query_job=self, owner=self.owner, format_key='votable').file_path
         if path is not None:
-            return Path(path)
+            path = Path(path)
+            return path.with_name(f'{self.id}.tap{path.suffix}')
 
     def delete_tap_votable(self):
         path = self.tap_votable_path
         if path is None:
             return
-        for file in (path, path.with_name(f'{self.id}_tmp{path.suffix}')):
+        for file in (path, path.with_name(f'{path.name}.tmp')):
             try:
                 file.unlink(missing_ok=True)
             except OSError:

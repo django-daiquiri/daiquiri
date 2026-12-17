@@ -147,7 +147,7 @@ def run_database_query_task(job_id):
                 job.metadata['columns'] = get_job_columns(job)
 
                 if write_votable and (path := job.tap_votable_path) is not None:
-                    temp_path = path.with_name(f'{job.id}_tmp{path.suffix}')
+                    temp_path = path.with_name(f'{path.name}.tmp')
                     logger.debug('Writing TAP VOTable for job %s to %s', job.id, temp_path)
                     try:
                         path.parent.mkdir(parents=True, exist_ok=True)
