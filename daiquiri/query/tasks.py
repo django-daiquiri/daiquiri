@@ -66,7 +66,9 @@ def run_database_query_task(job_id):
 
     # get the job object from the database
     job = QueryJob.objects.get(pk=job_id)
-    write_votable = settings.ASYNC and job.job_type == job.JOB_TYPE_ASYNC
+    write_votable = (
+        settings.ASYNC and job.job_type == job.JOB_TYPE_ASYNC and job.response_format == 'votable'
+    )
 
     if job.phase == job.PHASE_QUEUED:
         # get the adapter with the database specific functions
