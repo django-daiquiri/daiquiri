@@ -151,18 +151,16 @@ def run_database_query_task(job_id):
                     logger.debug('Writing TAP VOTable for job %s to %s', job.id, temp_path)
                     try:
                         path.parent.mkdir(parents=True, exist_ok=True)
-                        stream_errors = []
                         with temp_path.open('w') as f:
-                            stream = job.stream('votable', on_error=stream_errors.append)
+                            stream = job.stream(
+                                'votable_binary2',
+                                on_row_count=lambda _: _check_download_aborted(job),
+                            )
                             with closing(stream):
                                 _check_download_aborted(job)
-                                for i, line in enumerate(stream, 1):
-                                    if i % 1000 == 0:
-                                        _check_download_aborted(job)
-                                    f.write(line)
+                                for chunk in stream:
+                                    f.write(chunk)
                                 _check_download_aborted(job)
-                        if stream_errors:
-                            raise ValueError(stream_errors[0])
                         temp_path.replace(path)
                         logger.debug('Finished writing TAP VOTable for job %s to %s', job.id, path)
                         job.phase = job.PHASE_COMPLETED

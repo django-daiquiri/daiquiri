@@ -14,6 +14,7 @@ from daiquiri.core.generators import (
     generate_fits,
     generate_parquet,
     generate_votable,
+    generate_votable_binary2,
 )
 from daiquiri.core.pgsphere import (
     ADQL_GEOMETRIES,
@@ -83,18 +84,19 @@ class BaseDownloadAdapter:
             if format_key == 'csv':
                 return generate_csv(rows, columns)
 
-            elif format_key == 'votable':
+            elif format_key in ('votable', 'votable_binary2'):
                 services = self.get_services_for_fields(columns)
-                return generate_votable(
-                    rows,
+                options = dict(
                     fields=columns,
                     table=self.get_table_name(schema_name, table_name),
                     infos=self.get_infos(query_status, query, query_language, sources),
                     links=self.get_links(sources),
                     services=services,
                     empty=(nrows == 0),
-                    on_error=on_error,
                 )
+                if format_key == 'votable_binary2':
+                    return generate_votable_binary2(rows, **options)
+                return generate_votable(rows, **options, on_error=on_error)
 
             elif format_key == 'fits':
                 schema_table_name = self.get_table_name(schema_name, table_name)
