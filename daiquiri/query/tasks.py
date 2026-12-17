@@ -204,7 +204,10 @@ def run_database_query_task(job_id):
                 size=job.size,
             )
 
-            job.save()
+            if QueryJob.objects.filter(pk=job.pk, phase=job.PHASE_EXECUTING).exists():
+                job.save()
+            else:
+                job.refresh_from_db(fields=('phase',))
 
     return job.phase
 
