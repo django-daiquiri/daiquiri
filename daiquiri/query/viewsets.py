@@ -672,5 +672,31 @@ class AsyncQueryJobViewSet(AsyncJobViewSet):
     def get_queryset(self):
         return QueryJob.objects.filter_by_owner(self.request.user)
 
+    @action(
+        detail=True, methods=['get'], url_path=r'results/(?P<result>[A-Za-z0-9\-]+)',
+        url_name='result',
+    )
+    def result(self, request, pk, result):
+        job = self.get_object()
+        if result == 'result':
+            result = job.response_format
+        elif result not in job.formats:
+            raise ValidationError({'result': 'Unsupported value.'})
+
+        if (
+            result == 'votable'
+            and job.job_type == job.JOB_TYPE_ASYNC
+            and job.phase == job.PHASE_COMPLETED
+        ):
+            path = job.tap_votable_path
+            if path is not None and path.is_file():
+                try:
+                    return sendfile(request, str(path), mimetype=job.formats[result])
+                except Http404:
+                    if path.is_file():
+                        raise
+
+        return FileResponse(job.stream(result), content_type=job.formats[result])
+
     def handle_upload(self, job, upload_string):
         job.uploads = handle_upload_param(self.request, upload_string)

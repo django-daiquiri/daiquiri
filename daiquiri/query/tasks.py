@@ -1,6 +1,7 @@
 import logging
 import os
 import zipfile
+from contextlib import closing, suppress
 
 from django.conf import settings
 from django.db.utils import DataError, InternalError, OperationalError, ProgrammingError
@@ -65,6 +66,9 @@ def run_database_query_task(job_id):
 
     # get the job object from the database
     job = QueryJob.objects.get(pk=job_id)
+    write_votable = (
+        settings.ASYNC and job.job_type == job.JOB_TYPE_ASYNC and job.response_format == 'votable'
+    )
 
     if job.phase == job.PHASE_QUEUED:
         # get the adapter with the database specific functions
@@ -128,7 +132,6 @@ def run_database_query_task(job_id):
             deleted_rows = adapter.trim_table_rows(job.schema_name, job.table_name, job.max_records)
             job.status = 'OVERFLOW' if deleted_rows > 0 else 'OK'
             job.phase = job.PHASE_COMPLETED
-            logger.info('job %s completed', job.id)
 
         finally:
             # get timing and save the job object
@@ -144,6 +147,45 @@ def run_database_query_task(job_id):
 
                 # fetch the metadata for the columns and fetch additional metadata from the metadata store
                 job.metadata['columns'] = get_job_columns(job)
+
+                if write_votable and (path := job.tap_votable_path) is not None:
+                    temp_path = path.with_name(f'{path.name}.tmp')
+                    logger.debug('Writing TAP VOTable for job %s to %s', job.id, temp_path)
+                    try:
+                        path.parent.mkdir(parents=True, exist_ok=True)
+                        with temp_path.open('w') as f:
+                            stream = job.stream(
+                                'votable_binary2',
+                                on_row_count=lambda _: _check_download_aborted(job),
+                            )
+                            with closing(stream):
+                                _check_download_aborted(job)
+                                for chunk in stream:
+                                    f.write(chunk)
+                                _check_download_aborted(job)
+                        temp_path.replace(path)
+                        logger.debug('Finished writing TAP VOTable for job %s to %s', job.id, path)
+                        job.phase = job.PHASE_COMPLETED
+                    except Exception as e:
+                        with suppress(OSError):
+                            temp_path.unlink(missing_ok=True)
+                        job.refresh_from_db(fields=('phase',))
+                        if job.phase not in (job.PHASE_ABORTED, job.PHASE_ARCHIVED):
+                            job.phase = job.PHASE_ERROR
+                            job.error_summary = str(e)
+                            job.nrows = None
+                            job.size = None
+                            logger.info('job %s failed (%s)', job.id, e)
+                            try:
+                                adapter.drop_table(job.schema_name, job.table_name)
+                            except (OperationalError, ProgrammingError):
+                                logger.exception(
+                                    'Could not drop the result table for job %s', job.id
+                                )
+                    job.end_time = now()
+
+                if job.phase == job.PHASE_COMPLETED:
+                    logger.info('job %s completed', job.id)
 
             # remove unneeded metadata
             job.metadata.pop('display_columns', None)
@@ -164,7 +206,10 @@ def run_database_query_task(job_id):
                 size=job.size,
             )
 
-            job.save()
+            if QueryJob.objects.filter(pk=job.pk, phase=job.PHASE_EXECUTING).exists():
+                job.save()
+            else:
+                job.refresh_from_db(fields=('phase',))
 
     return job.phase
 

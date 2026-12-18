@@ -1,3 +1,4 @@
+import base64
 import csv
 import io
 import logging
@@ -318,6 +319,133 @@ def generate_votable(generator, fields, infos=[], links=[], services=[], table=N
 
 
 # fmt: on
+
+
+def _votable_binary2_boolean(value):
+    if value in (None, 'NULL'):
+        return b'?'
+    if isinstance(value, bool):
+        return b'T' if value else b'F'
+    return b'T' if str(value).lower() in ('true', 't', '1') else b'F'
+
+
+_VOTABLE_BINARY2_TYPES = {
+    'boolean': ('c', _votable_binary2_boolean),
+    'unsignedByte': ('B', int),
+    'short': ('h', int),
+    'int': ('i', int),
+    'long': ('q', int),
+    'float': ('f', float),
+    'double': ('d', float),
+}
+
+
+def _votable_binary2_array_items(items):
+    for item in items:
+        if isinstance(item, (list, tuple)):
+            yield from _votable_binary2_array_items(item)
+        else:
+            yield item
+
+
+def _votable_binary2_cell(value, field, row_number):
+    datatype = field['datatype']
+    if datatype in ('char', 'char[]') or datatype in PGSPHERE_TYPES:
+        value = '' if value is None else str(value)
+        if datatype == 'char[]':
+            value = correct_col_for_votable(value)
+        encoded = value.encode('utf-16-be')
+        if len(encoded) != len(value) * 2:
+            raise ValueError(
+                f"Row {row_number}, column '{field['name']}': text is outside the "
+                'VOTable 1.3 unicodeChar range.'
+            )
+        return struct.pack('>I', len(value)) + encoded
+
+    element_type = datatype.removesuffix('[]')
+    code, convert = _VOTABLE_BINARY2_TYPES[element_type]
+    if datatype == element_type:
+        return struct.pack('>' + code, convert(0 if value is None else value))
+
+    arraysize = field['arraysize'] or '*'
+    if value is None:
+        if arraysize == '*':
+            return struct.pack('>I', 0)
+        return bytes(int(arraysize) * struct.calcsize('>' + code))
+
+    items = correct_col_for_votable(value).split() if isinstance(value, str) else value
+    if items and isinstance(items[0], (list, tuple)):
+        items = list(_votable_binary2_array_items(items))
+    count = len(items)
+    if arraysize != '*' and count != int(arraysize):
+        raise ValueError(
+            f"Row {row_number}, column '{field['name']}': expected {arraysize} "
+            f'array elements, got {count}.'
+        )
+
+    if datatype in INTEGER_ARRAY_NULLS:
+        null_value = INTEGER_ARRAY_NULLS[datatype]
+        values = [_integer_value(item, null_value, field['name'], row_number) for item in items]
+    elif element_type in ('float', 'double'):
+        values = [float('nan') if item in (None, 'NULL') else float(item) for item in items]
+    else:
+        values = [convert(item) for item in items]
+
+    payload = struct.pack(f'>{count}{code}', *values)
+    if arraysize == '*':
+        return struct.pack('>I', count) + payload
+    return payload
+
+
+def _generate_votable_binary2_data(rows, fields):
+    yield '\n            <DATA><BINARY2><STREAM encoding="base64">\n'
+
+    mask_size = (len(fields) + 7) // 8
+    buffer = bytearray()
+    for row_number, row in enumerate(rows, 1):
+        mask_start = len(buffer)
+        buffer.extend(bytes(mask_size))
+        for i, (value, field) in enumerate(zip(row, fields, strict=True)):
+            if value is None:
+                buffer[mask_start + i // 8] |= 0x80 >> (i % 8)
+            buffer.extend(_votable_binary2_cell(value, field, row_number))
+
+        if len(buffer) >= 48 * 1024:
+            # Keep any partial Base64 group for the next chunk.
+            length = len(buffer) - len(buffer) % 3
+            yield base64.b64encode(buffer[:length]).decode('ascii') + '\n'
+            del buffer[:length]
+
+    if buffer:
+        yield base64.b64encode(buffer).decode('ascii') + '\n'
+
+    yield '            </STREAM></BINARY2></DATA>'
+
+
+def generate_votable_binary2(rows, fields, infos, links, services, table, empty=False):
+    metadata_fields = [
+        dict(field, datatype='char', arraysize=None)
+        if field['datatype'] in ('char', 'char[]')
+        else field
+        for field in fields
+    ]
+    for fragment in generate_votable(
+        (),
+        fields=metadata_fields,
+        infos=infos,
+        links=links,
+        services=services,
+        table=table,
+        empty=True,
+    ):
+        if fragment.lstrip().startswith('<FIELD '):
+            # Declare text as unicodeChar to match the two-byte encoding.
+            opening, delimiter, rest = fragment.partition('>')
+            fragment = opening.replace(' datatype="char"', ' datatype="unicodeChar"')
+            fragment += delimiter + rest
+        elif fragment.strip() == '</TABLE>':
+            yield from _generate_votable_binary2_data(() if empty else rows, fields)
+        yield fragment
 
 
 def _is_array_datatype(datatype):

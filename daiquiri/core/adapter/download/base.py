@@ -2,6 +2,7 @@ import csv
 import logging
 import re
 import subprocess
+from contextlib import closing
 from urllib.parse import urljoin
 
 from django.apps import apps
@@ -14,6 +15,7 @@ from daiquiri.core.generators import (
     generate_fits,
     generate_parquet,
     generate_votable,
+    generate_votable_binary2,
 )
 from daiquiri.core.pgsphere import (
     ADQL_GEOMETRIES,
@@ -64,37 +66,51 @@ class BaseDownloadAdapter:
 
             return self.generate_dump()
         else:
-            # create the final list of arguments subprocess.Popen
-            self.set_args(schema_name, table_name, data_only=True)
+            binary2 = format_key == 'votable_binary2'
+            if not binary2:
+                # create the final list of arguments subprocess.Popen
+                self.set_args(schema_name, table_name, data_only=True)
 
             # prepend strings with settings.FILES_BASE_PATH if they refer to files
             prepend = self.get_prepend(columns)
             native_columns = columns
             columns = process_result_columns(native_columns, query_language)
-            rows = self.generate_rows(prepend=prepend)
+            if binary2:
+                source = self.generate_binary2_rows(
+                    schema_name, table_name, native_columns, prepend
+                )
+            else:
+                source = self.generate_rows(prepend=prepend)
+            rows = source
             if is_adql(query_language) and any(
                 column.get('datatype') in ADQL_GEOMETRIES for column in native_columns
             ):
                 rows = (process_result_row(row, native_columns, query_language) for row in rows)
             if on_row_count:
                 rows = _report_rows(rows, on_row_count)
-            rows = flatten_array_rows(rows, columns)
+            if not binary2:
+                rows = flatten_array_rows(rows, columns)
 
             if format_key == 'csv':
                 return generate_csv(rows, columns)
 
-            elif format_key == 'votable':
+            elif format_key in ('votable', 'votable_binary2'):
                 services = self.get_services_for_fields(columns)
-                return generate_votable(
-                    rows,
+                options = dict(
                     fields=columns,
                     table=self.get_table_name(schema_name, table_name),
                     infos=self.get_infos(query_status, query, query_language, sources),
                     links=self.get_links(sources),
                     services=services,
                     empty=(nrows == 0),
-                    on_error=on_error,
                 )
+                if binary2:
+                    def generate_binary2():
+                        with closing(source):
+                            yield from generate_votable_binary2(rows, **options)
+
+                    return generate_binary2()
+                return generate_votable(rows, **options, on_error=on_error)
 
             elif format_key == 'fits':
                 schema_table_name = self.get_table_name(schema_name, table_name)
@@ -177,6 +193,12 @@ class BaseDownloadAdapter:
         finally:
             process.stdout.close()
             _ = process.wait()
+
+    def generate_binary2_rows(self, schema_name, table_name, columns, prepend=None):
+        self.set_args(schema_name, table_name, data_only=True)
+        with closing(self.generate_rows(prepend=prepend)) as rows:
+            for row in rows:
+                yield [None if value == 'NULL' else value for value in row]
 
     def get_prepend(self, columns):
         """Returns a dict with prefixes to prepend FILES_BASE_URL to file references in the data"""
